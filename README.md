@@ -31,3 +31,7 @@ TypeScript, Node.js LTS, official MCP SDK, Streamable HTTP, SQLite, Docker Compo
 ## License
 
 Software is licensed under GNU GPL version 3 or (at your option) any later version (SPDX: GPL-3.0-or-later). Bible editions are governed by their own rights and are not licensed by this project.
+
+## Docker-first operation
+
+Docker Engine and Docker Compose v2 are the only required application runtime tools on the host. The central executable `./bible-mcp` is the supported entry point for development and administration. See [deployment and CLI contract](docs/deployment.md). These commands are planned, not yet implemented.

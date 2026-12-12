@@ -7,3 +7,5 @@
 5. Scholarly extensions: formatted output, morphology, search, explicit versification mapping and client interoperability. Acceptance: no silent text loss or edition substitution.
 
 No public deployment before phases 1–4 pass. Update documentation and ADRs with actual implementation decisions.
+
+Phase 1 must also deliver Dockerfile, compose.yaml, development Compose configuration, .env.example and executable ./bible-mcp with development and lifecycle commands. Implement import and version commands with the Bible engine, and backup/restore with deployment readiness. Unimplemented commands must not report success.
