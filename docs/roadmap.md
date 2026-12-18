@@ -1,11 +1,11 @@
 # Implementation roadmap
 
-1. Foundation: initialize TypeScript package, lockfile, strict lint/format/typecheck, Vitest, CI and license headers. Acceptance: all quality gates run locally and in CI.
-2. Bible engine: manifest validation, safe OSIS import, SQLite schema, reference parsing and ordered range retrieval. Acceptance: synthetic multilingual fixtures cover milestone/container verses, cross-chapter ranges and missing verses.
-3. Rights and MCP: implement entitlement evaluator, structured tool schemas, citation notices and response limits. Acceptance: every text-bearing response includes correct effective rights; unknown rights fail closed.
-4. OAuth and deployment: external provider integration, discovery, resource-bound token validation, Docker Compose, reverse proxy and end-to-end MCP tests. Acceptance: unauthorized requests fail; authorized users see only permitted editions; public discovery URLs are correct.
-5. Scholarly extensions: formatted output, morphology, search, explicit versification mapping and client interoperability. Acceptance: no silent text loss or edition substitution.
+1. **Foundation — implemented.** Strict TypeScript package, lockfile, lint/format/typecheck, Vitest, GPL headers, Dockerfile, Compose, wrapper, containerized quality gates and pinned CI matrix. CI and local development call the same quality command.
+2. **Bible engine — implemented.** Runtime-validated manifest, bounded namespace-aware OSIS parser, immutable transactional SQLite storage, exact edition-specific identifiers, reference parsing and ordered range retrieval. Synthetic tests include Hebrew/Greek Unicode, container and milestone handling, missing references and cross-chapter ranges.
+3. **Rights and MCP — implemented.** User/group entitlement intersection, fail-closed rights, structured and textual responses, attribution, notices, request and persistent quota limits. Tools include version and book lists, reference resolution, single/batch passages, formatted output, morphology, search and explicit-mapping comparison.
+4. **OAuth and deployment — implemented with a documented JWT-only profile.** External OIDC issuer discovery, RFC 9728 metadata, resource-bound signed JWT verification, session affinity, Docker production service and end-to-end MCP tests. No token issuer, client registration, opaque-token introspection or public reverse-proxy deployment is included.
+5. **Scholarly extensions — implemented.** Formatted OSIS events, source-derived morphology, separate diacritic-insensitive FTS5 search, explicit cross-edition versification mapping, book listing, reference resolution, batch retrieval and edition comparison. Unsupported non-verse scholarly extensions remain unavailable. Client interoperability uses the official MCP SDK with in-memory and Streamable HTTP protocol tests.
 
-No public deployment before phases 1–4 pass. Update documentation and ADRs with actual implementation decisions.
+All five implementation phases are complete. No public deployment has been performed; publishing remains a separate, explicitly approved action.
 
-Phase 1 must also deliver Dockerfile, compose.yaml, development Compose configuration, .env.example and executable ./bible-mcp with development and lifecycle commands. Implement import and version commands with the Bible engine, and backup/restore with deployment readiness. Unimplemented commands must not report success.
+Phase 1 also delivered Dockerfile, `compose.yaml`, development and isolated quality Compose configurations, `.env.example` and executable `./bible-mcp`. Import/version commands were completed with Phase 2. Private online backup and validated explicit restore commands are available. No public deployment has been performed.

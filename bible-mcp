@@ -1,0 +1,182 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+compose() {
+  CONFIG_GID=$(id -g) docker compose \
+    -f "$script_dir/compose.yaml" \
+    -f "$script_dir/compose.dev.yaml" \
+    "$@"
+}
+quality_compose() {
+  COMPOSE_PROJECT_NAME=bible-mcp-quality compose -f "$script_dir/compose.quality.yaml" "$@"
+}
+prepare_storage() {
+  mkdir -p "$script_dir/var/data" "$script_dir/var/quality-data" "$script_dir/var/config"
+  chmod 2770 "$script_dir/var/data"
+  chmod 2770 "$script_dir/var/quality-data"
+  chmod 750 "$script_dir/var/config"
+  if [ -e "$script_dir/var/config/entitlements.json" ]; then
+    chmod 640 "$script_dir/var/config/entitlements.json"
+  fi
+}
+
+command_name=${1:-help}
+if [ "$#" -gt 0 ]; then shift; fi
+
+case "$command_name" in
+  help|-h|--help)
+    cat <<'HELP'
+Usage: ./bible-mcp COMMAND [OPTIONS]
+
+Docker-first development and lifecycle commands:
+  setup                 Create missing .env and private data directories
+  build                 Build development and production images
+  up [OPTIONS]           Start development services
+  down [OPTIONS]         Stop services without deleting volumes
+  restart [OPTIONS]      Restart development services
+  status [OPTIONS]       Show Compose service status
+  logs [OPTIONS]         Show service logs (Compose options accepted)
+  test [OPTIONS]         Run Vitest in the development container
+  lint                   Run ESLint in the development container
+  quality               Run all quality gates through containers
+  shell                  Open a shell in the development container
+  import FILE MANIFEST   Import an OSIS edition with a validated JSON manifest
+  versions               List imported edition summaries
+  backup DESTINATION     Create a private SQLite online backup (new file only)
+  restore BACKUP --confirm  Restore a validated backup; requires app shutdown
+  help                   Show this help
+HELP
+    ;;
+  setup)
+    if [ ! -e "$script_dir/.env" ]; then cp "$script_dir/.env.example" "$script_dir/.env"; fi
+    mkdir -p "$script_dir/var/backups"
+    chmod 700 "$script_dir/var" "$script_dir/var/backups"
+    prepare_storage
+    if [ ! -e "$script_dir/var/config/entitlements.json" ]; then
+      (umask 077 && printf '[]\n' > "$script_dir/var/config/entitlements.json")
+    fi
+    if [ ! -e "$script_dir/var/config/versification-mappings.json" ]; then
+      (umask 077 && printf '[]\n' > "$script_dir/var/config/versification-mappings.json")
+    fi
+    chmod 750 "$script_dir/var/config"
+    chmod 640 "$script_dir/var/config/entitlements.json"
+    chmod 640 "$script_dir/var/config/versification-mappings.json"
+    ;;
+  build) compose build "$@" ;;
+  up) compose up -d "$@" ;;
+  down) compose down "$@" ;;
+  restart) compose restart "$@" ;;
+  status) compose ps "$@" ;;
+  logs) compose logs "$@" ;;
+  test)
+    compose build dev
+    compose run --rm dev npm ci
+    compose run --rm dev npm test -- "$@"
+    ;;
+  lint)
+    compose build dev
+    compose run --rm dev npm ci
+    compose run --rm dev npm run lint -- "$@"
+    ;;
+  quality)
+    prepare_storage
+    compose build dev
+    compose run --rm dev npm ci
+    compose run --rm dev npm run quality
+    docker run --rm -v "$script_dir:/work:ro" koalaman/shellcheck:v0.10.0 /work/bible-mcp /work/container-entrypoint.sh /work/tests/cli/wrapper.test.sh
+    compose run --rm dev sh /workspace/tests/cli/wrapper.test.sh
+    app_container=
+    cleanup_quality_app() {
+      quality_compose --profile production rm -sf app >/dev/null 2>&1 || true
+      if [ -n "$app_container" ]; then docker rm -f "$app_container" >/dev/null 2>&1 || true; fi
+    }
+    trap cleanup_quality_app EXIT HUP INT TERM
+    quality_compose --profile production up --build -d --wait app
+    app_container=$(quality_compose --profile production ps -q app)
+    docker stop --time 10 "$app_container" >/dev/null
+    app_exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$app_container")
+    if [ "$app_exit_code" -ne 0 ]; then
+      printf 'application container exited with status %s after SIGTERM\n' "$app_exit_code" >&2
+      exit 1
+    fi
+    docker rm "$app_container" >/dev/null
+    app_container=
+    trap - EXIT HUP INT TERM
+    ;;
+  shell) compose run --rm dev sh ;;
+  import)
+    if [ "$#" -ne 2 ]; then
+      printf 'Usage: ./bible-mcp import FILE MANIFEST\n' >&2
+      exit 2
+    fi
+    osis_path=$1
+    manifest_path=$2
+    if [ ! -f "$osis_path" ] || [ ! -r "$osis_path" ]; then
+      printf 'OSIS file must be readable: %s\n' "$osis_path" >&2
+      exit 2
+    fi
+    if [ ! -f "$manifest_path" ] || [ ! -r "$manifest_path" ]; then
+      printf 'Manifest must be readable: %s\n' "$manifest_path" >&2
+      exit 2
+    fi
+    osis_path=$(CDPATH='' cd -- "$(dirname -- "$osis_path")" && pwd)/$(basename -- "$osis_path")
+    manifest_path=$(CDPATH='' cd -- "$(dirname -- "$manifest_path")" && pwd)/$(basename -- "$manifest_path")
+    compose run --rm \
+      -v "$osis_path:/input/edition.osis:ro" \
+      -v "$manifest_path:/input/manifest.json:ro" \
+      dev npm run cli -- import /input/edition.osis /input/manifest.json
+    ;;
+  versions) compose run --rm dev npm run cli -- versions ;;
+  backup)
+    if [ "$#" -ne 1 ]; then
+      printf 'Usage: ./bible-mcp backup DESTINATION\n' >&2
+      exit 2
+    fi
+    destination=$1
+    destination_dir=$(dirname -- "$destination")
+    destination_name=$(basename -- "$destination")
+    if [ "$destination_name" = . ] || [ "$destination_name" = .. ] || [ ! -d "$destination_dir" ]; then
+      printf 'Backup destination must be a file in an existing directory.\n' >&2
+      exit 2
+    fi
+    destination_path=$(CDPATH='' cd -- "$destination_dir" && pwd)/$destination_name
+    if [ -e "$destination_path" ] || [ -L "$destination_path" ]; then
+      printf 'Backup destination already exists: %s\n' "$destination_path" >&2
+      exit 2
+    fi
+    (
+      umask 077
+      set -C
+      compose run --rm -T dev npm run --silent cli -- backup - > "$destination_path"
+    )
+    ;;
+  restore)
+    if [ "$#" -ne 2 ] || [ "$2" != '--confirm' ]; then
+      printf 'Usage: ./bible-mcp restore BACKUP --confirm\n' >&2
+      exit 2
+    fi
+    backup_path=$1
+    if [ ! -f "$backup_path" ] || [ ! -r "$backup_path" ]; then
+      printf 'Restore backup must be a readable file: %s\n' "$backup_path" >&2
+      exit 2
+    fi
+    backup_path=$(CDPATH='' cd -- "$(dirname -- "$backup_path")" && pwd)/$(basename -- "$backup_path")
+    app_container=$(compose --profile production ps -q app)
+    if [ -n "$app_container" ]; then
+      app_running=$(docker inspect --format '{{.State.Running}}' "$app_container")
+      if [ "$app_running" = true ]; then
+        printf 'Stop the production app before restoring its database.\n' >&2
+        exit 2
+      fi
+    fi
+    compose run --rm \
+      -v "$backup_path:/input/backup.sqlite:ro" \
+      dev npm run --silent cli -- restore /input/backup.sqlite --confirm
+    ;;
+  *)
+    printf 'Unknown command: %s\nRun ./bible-mcp help for usage.\n' "$command_name" >&2
+    exit 2
+    ;;
+esac

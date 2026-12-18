@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+services:
+  dev:
+    build:
+      context: .
+      target: development
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - node_modules:/workspace/node_modules
+      - ./var/data:/data
+      - ./var/config:/config:ro
+    environment:
+      NODE_ENV: development
+      DATA_DIR: /data
+      DATA_UID: '999'
+      DATA_GID: '999'
+      ENTITLEMENTS_FILE: /config/entitlements.json
+      VERSIFICATION_MAP_FILE: /config/versification-mappings.json
+      ARCHIVE_URL: ${ARCHIVE_URL:-}
+    init: true
+    command: ['sh', '-c', 'while :; do sleep 3600; done']
+volumes:
+  node_modules:

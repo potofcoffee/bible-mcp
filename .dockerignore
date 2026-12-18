@@ -1,0 +1,12 @@
+.git
+.env
+var
+node_modules
+coverage
+dist
+*.sqlite
+*.sqlite3
+*.db
+*.osis
+*.xml
+!.github
