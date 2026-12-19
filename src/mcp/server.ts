@@ -22,6 +22,7 @@ export interface BibleMcpServerOptions {
   readonly versificationMappings?: readonly VersificationMapping[];
   readonly usageTracker?: QuotationUsageTracker;
   readonly sermonArchiveReader?: SermonArchiveReader;
+  readonly scope?: string;
 }
 
 interface PassageOutput {
@@ -218,6 +219,9 @@ function safeEdition(
 export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer {
   const { repository, subject, entitlements, usageTracker, sermonArchiveReader } = options;
   const versificationMappings = options.versificationMappings ?? [];
+  const securityMeta = {
+    securitySchemes: [{ type: 'oauth2', scopes: [options.scope ?? 'bible:read'] }],
+  };
   const server = new McpServer({ name: 'bible-mcp', version: '0.1.0' });
   const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
@@ -227,6 +231,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description:
         'Fetch and pass through the configured sermon archive as UTF-8 text without interpreting it.',
       annotations: { ...readOnly, openWorldHint: true },
+      _meta: securityMeta,
     },
     async () => {
       if (sermonArchiveReader === undefined) {
@@ -249,6 +254,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
     {
       description: 'List Bible editions available to the authenticated user.',
       annotations: readOnly,
+      _meta: securityMeta,
     },
     () => {
       const versions = repository.listEditions().flatMap((summary) => {
@@ -269,6 +275,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description: 'List OSIS book identifiers present in an edition available to the user.',
       inputSchema: { version: z.string().min(1).max(64) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version }) => {
       if (safeEdition(repository, subject, entitlements, version) === undefined) {
@@ -286,6 +293,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
         'Resolve a reference against edition-specific OSIS identifiers without returning verse text.',
       inputSchema: { version: z.string().min(1).max(64), reference: z.string().min(1).max(200) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, reference }) => {
       if (safeEdition(repository, subject, entitlements, version) === undefined) {
@@ -315,6 +323,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description: 'Get metadata for an edition available to the authenticated user.',
       inputSchema: { version: z.string().min(1).max(64) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version }) => {
       const accessible = safeEdition(repository, subject, entitlements, version);
@@ -342,6 +351,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description: 'Retrieve one verse with edition-specific rights and attribution.',
       inputSchema: { version: z.string().min(1).max(64), reference: z.string().min(1).max(200) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, reference }) => {
       const parsed = parseReference(reference);
@@ -370,6 +380,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
         'Retrieve an ordered verse passage without silent truncation or edition substitution.',
       inputSchema: { version: z.string().min(1).max(64), reference: z.string().min(1).max(200) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, reference }) =>
       getPassageToolResult(repository, subject, entitlements, usageTracker, version, reference),
@@ -384,6 +395,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
         references: z.array(z.string().min(1).max(200)).min(1).max(10),
       },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, references }) => {
       const manifest = repository.getEdition(version);
@@ -455,6 +467,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description: 'Retrieve a passage with its original ordered OSIS markup events.',
       inputSchema: { version: z.string().min(1).max(64), reference: z.string().min(1).max(200) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, reference }) =>
       getPassageToolResult(
@@ -474,6 +487,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
       description: 'Return source word-level OSIS morphology annotations without inferring data.',
       inputSchema: { version: z.string().min(1).max(64), reference: z.string().min(1).max(200) },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, reference }) =>
       getPassageToolResult(
@@ -497,6 +511,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
         limit: z.number().int().min(1).max(50).default(20),
       },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ version, query, limit }) => {
       const manifest = repository.getEdition(version);
@@ -551,6 +566,7 @@ export function createBibleMcpServer(options: BibleMcpServerOptions): McpServer 
         reference: z.string().min(1).max(200),
       },
       annotations: readOnly,
+      _meta: securityMeta,
     },
     ({ fromVersion, toVersion, reference }) => {
       if (fromVersion === toVersion) return errorText('Choose two different editions to compare.');

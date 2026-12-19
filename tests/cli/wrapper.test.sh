@@ -58,6 +58,14 @@ esac
 (cd / && "$temp_dir/project dir/bible-mcp" versions)
 actual=$(cat "$DOCKER_CALLS")
 case "$actual" in *'run'*'npm'*'versions'*) ;; *) printf 'versions did not invoke the container CLI: %s\n' "$actual" >&2; exit 1 ;; esac
+: > "$DOCKER_CALLS"
+(cd / && "$temp_dir/project dir/bible-mcp" invite --admin)
+actual=$(cat "$DOCKER_CALLS")
+case "$actual" in *'run'*'--silent'*'cli'*'invite'*'--admin'*) ;; *) printf 'invite did not invoke the container CLI: %s\n' "$actual" >&2; exit 1 ;; esac
+: > "$DOCKER_CALLS"
+(cd / && "$temp_dir/project dir/bible-mcp" users --revoke user-1)
+actual=$(cat "$DOCKER_CALLS")
+case "$actual" in *'run'*'--silent'*'cli'*'users'*'--revoke'*'user-1'*) ;; *) printf 'users did not invoke the container CLI: %s\n' "$actual" >&2; exit 1 ;; esac
 backup_path="$temp_dir/project dir/private backup.sqlite"
 : > "$DOCKER_CALLS"
 (cd / && "$temp_dir/project dir/bible-mcp" backup "$backup_path")

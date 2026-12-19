@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
-import type { JWTVerifyGetKey, JWTPayload } from 'jose';
 import { z } from 'zod';
 
 export interface OAuthConfiguration {
@@ -20,21 +18,22 @@ export interface OAuthPrincipal {
   readonly scopes: readonly string[];
 }
 
-export interface AccessTokenVerificationOptions {
-  readonly issuer: string;
-  readonly resource: string;
-  readonly keySet: JWTVerifyGetKey;
+export interface RefreshTokenClient {
+  readonly clientAuthMethod?: string | undefined;
+  grantTypeAllowed(grantType: string): boolean;
+}
+
+export interface RefreshTokenSource {
+  readonly resource?: string | string[] | undefined;
+  readonly scopes: ReadonlySet<string>;
 }
 
 const configurationSchema = z
   .object({
     publicBaseUrl: z.url(),
-    issuer: z.url(),
     requiredScope: z.string().regex(/^[\x21\x23-\x5B\x5D-\x7E]+$/u),
   })
   .strict();
-
-const issuerMetadataSchema = z.object({ issuer: z.url(), jwks_uri: z.url() }).loose();
 
 function isLoopback(hostname: string): boolean {
   return (
@@ -45,23 +44,8 @@ function isLoopback(hostname: string): boolean {
   );
 }
 
-function isSecureOrLoopback(url: URL): boolean {
+export function isSecureOrLoopback(url: URL): boolean {
   return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url.hostname));
-}
-
-function isIssuerUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      isSecureOrLoopback(url) &&
-      url.username.length === 0 &&
-      url.password.length === 0 &&
-      url.search.length === 0 &&
-      url.hash.length === 0
-    );
-  } catch {
-    return false;
-  }
 }
 
 export function parseOAuthConfiguration(input: unknown): OAuthConfigurationResult {
@@ -71,7 +55,6 @@ export function parseOAuthConfiguration(input: unknown): OAuthConfigurationResul
   const baseUrl = new URL(parsed.data.publicBaseUrl);
   if (
     !isSecureOrLoopback(baseUrl) ||
-    !isIssuerUrl(parsed.data.issuer) ||
     baseUrl.username.length > 0 ||
     baseUrl.password.length > 0 ||
     baseUrl.pathname !== '/' ||
@@ -81,15 +64,14 @@ export function parseOAuthConfiguration(input: unknown): OAuthConfigurationResul
     return { ok: false };
   }
 
-  const resource = new URL('/mcp', baseUrl).toString();
-  const metadataUrl = new URL('/.well-known/oauth-protected-resource/mcp', baseUrl).toString();
+  const origin = baseUrl.origin;
   return {
     ok: true,
     value: {
-      publicBaseUrl: baseUrl.origin,
-      issuer: parsed.data.issuer,
-      resource,
-      metadataUrl,
+      publicBaseUrl: origin,
+      issuer: origin,
+      resource: new URL('/mcp', origin).toString(),
+      metadataUrl: new URL('/.well-known/oauth-protected-resource/mcp', origin).toString(),
       requiredScope: parsed.data.requiredScope,
     },
   };
@@ -104,89 +86,53 @@ export function getProtectedResourceMetadata(config: OAuthConfiguration): Record
   };
 }
 
-function readScopeClaims(payload: JWTPayload): readonly string[] | undefined {
-  const rawScope = payload['scope'] ?? payload['scp'];
-  if (typeof rawScope === 'string') {
-    return rawScope.split(/\s+/u).filter((scope) => scope.length > 0);
-  }
-  if (
-    Array.isArray(rawScope) &&
-    rawScope.every((scope: unknown) => typeof scope === 'string' && scope.length > 0)
-  ) {
-    return rawScope.filter((scope: unknown): scope is string => typeof scope === 'string');
-  }
-  return undefined;
+export function getAuthorizationServerMetadata(
+  config: OAuthConfiguration,
+): Record<string, unknown> {
+  return {
+    issuer: config.issuer,
+    authorization_endpoint: `${config.issuer}/oauth/authorize`,
+    token_endpoint: `${config.issuer}/oauth/token`,
+    registration_endpoint: `${config.issuer}/oauth/register`,
+    revocation_endpoint: `${config.issuer}/oauth/revoke`,
+    jwks_uri: `${config.issuer}/oauth/jwks`,
+    response_types_supported: ['code'],
+    response_modes_supported: ['query'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'],
+    scopes_supported: [config.requiredScope],
+    authorization_response_iss_parameter_supported: true,
+    client_id_metadata_document_supported: false,
+  };
 }
 
-function readGroupsClaim(payload: JWTPayload): readonly string[] | undefined {
-  const groups = payload['groups'];
-  if (groups === undefined) return [];
-  if (
-    Array.isArray(groups) &&
-    groups.every((group: unknown) => typeof group === 'string' && group.trim().length > 0)
-  ) {
-    return groups.filter(
-      (group: unknown): group is string => typeof group === 'string' && group.trim().length > 0,
-    );
-  }
-  return undefined;
+/** Accepts only the canonical MCP resource and scope plus optional openid scope. */
+export function validateAuthorizationRequest(
+  config: OAuthConfiguration,
+  resources: readonly string[],
+  rawScope: string | null,
+): 'invalid_target' | 'invalid_scope' | null {
+  if (resources.length > 1) return 'invalid_target';
+  const resource = resources[0] ?? config.resource;
+  if (resource !== config.resource) return 'invalid_target';
+  const requestedScopes = (rawScope ?? '').split(/\s+/u).filter((scope) => scope.length > 0);
+  return requestedScopes.some((scope) => scope !== 'openid' && scope !== config.requiredScope)
+    ? 'invalid_scope'
+    : null;
 }
 
-export async function verifyOAuthAccessToken(
-  token: string,
-  options: AccessTokenVerificationOptions,
-): Promise<OAuthPrincipal | undefined> {
-  if (token.length > 8192 || token.split('.').length !== 3) return undefined;
-
-  let payload: JWTPayload;
-  let typ: string | undefined;
-  try {
-    const verified = await jwtVerify(token, options.keySet, {
-      issuer: options.issuer,
-      audience: options.resource,
-      algorithms: ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'EdDSA'],
-      requiredClaims: ['iss', 'sub', 'aud', 'exp'],
-      clockTolerance: 5,
-    });
-    payload = verified.payload;
-    typ = verified.protectedHeader.typ;
-  } catch (error) {
-    if (error instanceof errors.JWKSTimeout) {
-      throw error;
-    }
-    if (error instanceof errors.JOSEError) return undefined;
-    throw error;
-  }
-
-  if (typ?.toLowerCase() !== 'at+jwt') return undefined;
-  const subject = payload.sub;
-  if (subject === undefined || subject.trim().length === 0) return undefined;
-  const tokenUse = payload['token_use'];
-  if (typeof tokenUse === 'string' && tokenUse.toLowerCase() === 'id') return undefined;
-  const scopes = readScopeClaims(payload);
-  if (scopes === undefined) return undefined;
-  const groups = readGroupsClaim(payload);
-  if (groups === undefined) return undefined;
-  return { id: subject, groups, scopes };
-}
-
-export async function discoverOAuthKeySet(
-  issuer: string,
-  fetcher: typeof fetch = fetch,
-): Promise<JWTVerifyGetKey> {
-  if (!isIssuerUrl(issuer)) throw new Error('OAuth issuer must use HTTPS or loopback HTTP.');
-  const discoveryUrl = new URL(
-    '.well-known/openid-configuration',
-    `${issuer.replace(/\/$/u, '')}/`,
+/** Public MCP clients receive refresh tokens only after consent for this resource. */
+export function canIssueRefreshToken(
+  client: Pick<RefreshTokenClient, 'clientAuthMethod' | 'grantTypeAllowed'> | undefined,
+  source: RefreshTokenSource,
+  config: OAuthConfiguration,
+): boolean {
+  return (
+    client !== undefined &&
+    client.clientAuthMethod === 'none' &&
+    client.grantTypeAllowed('refresh_token') &&
+    source.resource === config.resource &&
+    source.scopes.has(config.requiredScope)
   );
-  const response = await fetcher(discoveryUrl, { signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error('OAuth issuer discovery did not return a successful response.');
-  const metadata = issuerMetadataSchema.safeParse(await response.json());
-  if (!metadata.success || metadata.data.issuer !== issuer) {
-    throw new Error('OAuth issuer metadata does not match the configured issuer.');
-  }
-  const jwksUrl = new URL(metadata.data.jwks_uri);
-  if (!isSecureOrLoopback(jwksUrl))
-    throw new Error('OAuth JWKS URL must use HTTPS or loopback HTTP.');
-  return createRemoteJWKSet(jwksUrl, { timeoutDuration: 5000, cooldownDuration: 30_000 });
 }

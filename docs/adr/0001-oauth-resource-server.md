@@ -1,6 +1,6 @@
 # ADR 0001: External OAuth resource server and JWT access-token profile
 
-- Status: accepted
+- Status: superseded by [ADR 0002](0002-embedded-oauth-authorization-server.md)
 - Date: 2026-12-12
 
 ## Context

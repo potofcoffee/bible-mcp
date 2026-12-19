@@ -202,6 +202,9 @@ describe('local administration commands', () => {
       await expect(runCli(['versions'], dataPath, () => undefined)).rejects.toThrow(
         'Container data ownership IDs must be non-negative safe integers.',
       );
+      process.env['DATA_UID'] = String(process.getuid?.() ?? 0);
+      process.env['DATA_GID'] = String(process.getgid?.() ?? 0);
+      await expect(runCli(['versions'], dataPath, () => undefined)).resolves.toBeUndefined();
     } finally {
       if (originalUid === undefined) delete process.env['DATA_UID'];
       else process.env['DATA_UID'] = originalUid;
@@ -237,5 +240,139 @@ describe('local administration commands', () => {
       'sidecar files remain',
     );
     sidecarConnection.close();
+  });
+  it('creates one-time invitations and administers local accounts and groups', async () => {
+    const directory = await temporaryDirectory();
+    const dataPath = join(directory, 'accounts-data');
+    const environment = { PUBLIC_BASE_URL: 'https://bible.example.test/' };
+    const inviteOutput: string[] = [];
+    await runCli(
+      ['invite', '--admin'],
+      dataPath,
+      (value) => inviteOutput.push(value),
+      () => Promise.resolve(),
+      environment,
+    );
+    const invitationUrl = inviteOutput.join('').trim();
+    expect(invitationUrl).toMatch(
+      /^https:\/\/bible\.example\.test\/invite\?token=[A-Za-z0-9_-]{43}$/u,
+    );
+    const noState = (value: string) => value;
+    await expect(
+      runCli(['invite'], join(directory, 'missing-url'), noState, () => Promise.resolve(), {
+        PUBLIC_BASE_URL: 'http://remote.example.test',
+      }),
+    ).rejects.toThrow('PUBLIC_BASE_URL must be a valid HTTPS origin or loopback HTTP URL.');
+    await expect(
+      runCli(
+        ['invite', '--unexpected'],
+        join(directory, 'bad-argument'),
+        noState,
+        () => Promise.resolve(),
+        environment,
+      ),
+    ).rejects.toThrow('Usage: bible-mcp import');
+
+    const freshOutput: string[] = [];
+    await runCli(
+      ['invite'],
+      join(directory, 'fresh-accounts'),
+      (value) => freshOutput.push(value),
+      () => Promise.resolve(),
+      environment,
+    );
+    expect(freshOutput.join('')).toContain('/invite?token=');
+    await expect(
+      runCli(['invite'], join(directory, 'no-url'), noState, () => Promise.resolve(), {}),
+    ).rejects.toThrow('PUBLIC_BASE_URL must be a valid HTTPS origin or loopback HTTP URL.');
+
+    const authDatabase = new Database(join(dataPath, 'bible.sqlite'));
+    authDatabase
+      .prepare(
+        "INSERT INTO users(id, display_name, groups_json, is_admin, created_at, revoked_at) VALUES ('user-1', 'Reader', '[]', 0, ?, NULL)",
+      )
+      .run(new Date().toISOString());
+    authDatabase
+      .prepare(
+        "INSERT INTO oauth_grants(id, user_id, client_id, scopes, resource, created_at, revoked_at) VALUES ('grant-1', 'user-1', 'client-1', 'bible:read', 'https://bible.example.test/mcp', ?, NULL)",
+      )
+      .run(new Date().toISOString());
+    authDatabase
+      .prepare(
+        "INSERT INTO oidc_artifacts(model, id_hash, payload, grant_id) VALUES ('AccessToken', 'hash', '{}', 'grant-1')",
+      )
+      .run();
+    authDatabase.close();
+
+    const output: string[] = [];
+    await runCli(['users'], dataPath, (value) => output.push(value));
+    expect(output.join('')).toContain('user-1\tReader\tuser\tactive\t-\t');
+    output.length = 0;
+    await runCli(['users', '--groups', 'user-1', 'readers', 'editors'], dataPath, (value) =>
+      output.push(value),
+    );
+    expect(output.join('')).toContain('User groups updated.');
+    output.length = 0;
+    await runCli(['users', '--grant-admin', 'user-1'], dataPath, (value) => output.push(value));
+    expect(output.join('')).toContain('Administrator role granted.');
+    output.length = 0;
+    await runCli(['users'], dataPath, (value) => output.push(value));
+    expect(output.join('')).toContain('user-1\tReader\tadministrator\tactive\treaders,editors\t');
+    output.length = 0;
+    await runCli(['users', '--revoke', 'user-1'], dataPath, (value) => output.push(value));
+    expect(output.join('')).toContain('User account and authorizations revoked.');
+    output.length = 0;
+    await runCli(['users'], dataPath, (value) => output.push(value));
+    expect(output.join('')).toContain('user-1\tReader\tadministrator\trevoked\treaders,editors\t');
+    const checkDatabase = new Database(join(dataPath, 'bible.sqlite'), { readonly: true });
+    const revokedGrant = checkDatabase
+      .prepare("SELECT revoked_at FROM oauth_grants WHERE id='grant-1'")
+      .get() as { revoked_at: string | null };
+    expect(typeof revokedGrant.revoked_at).toBe('string');
+    expect(
+      checkDatabase
+        .prepare("SELECT count(*) AS count FROM oidc_artifacts WHERE grant_id='grant-1'")
+        .get(),
+    ).toEqual({ count: 0 });
+    checkDatabase.close();
+
+    await expect(runCli(['users', '--revoke', 'user-1'], dataPath, noState)).rejects.toThrow(
+      'User account not found or already revoked.',
+    );
+    await expect(runCli(['users', '--grant-admin', 'user-1'], dataPath, noState)).rejects.toThrow(
+      'User account not found or revoked.',
+    );
+    await expect(
+      runCli(['users', '--groups', 'missing', 'readers'], dataPath, noState),
+    ).rejects.toThrow('User account not found or revoked.');
+    await expect(
+      runCli(['users', '--groups', 'user-1', 'bad group'], dataPath, noState),
+    ).rejects.toThrow('Group identifiers must be');
+    await expect(runCli(['users', '--unknown'], dataPath, noState)).rejects.toThrow(
+      'Usage: bible-mcp users',
+    );
+    await expect(runCli(['users', '--revoke'], dataPath, noState)).rejects.toThrow(
+      'Usage: bible-mcp users',
+    );
+    await expect(runCli(['users', '--revoke', 'bad id'], dataPath, noState)).rejects.toThrow(
+      'Usage: bible-mcp users',
+    );
+    await expect(
+      runCli(['users', '--groups', 'bad id', 'readers'], dataPath, noState),
+    ).rejects.toThrow('Usage: bible-mcp users');
+
+    const malformedData = join(directory, 'malformed-groups');
+    await runCli(['versions'], malformedData, () => undefined);
+    const malformedDatabase = new Database(join(malformedData, 'bible.sqlite'));
+    const insertMalformed = malformedDatabase.prepare(
+      'INSERT INTO users(id, display_name, groups_json, is_admin, created_at, revoked_at) VALUES (?, ?, ?, 0, ?, NULL)',
+    );
+    insertMalformed.run('user-json', 'Bad JSON', '{', new Date().toISOString());
+    insertMalformed.run('user-shape', 'Bad Shape', '{"not":"array"}', new Date().toISOString());
+    malformedDatabase.close();
+    const malformedOutput: string[] = [];
+    await runCli(['users'], malformedData, (value) => malformedOutput.push(value));
+    expect(malformedOutput.join('')).toContain('user-json\tBad JSON\tuser\tactive\t-\t');
+    expect(malformedOutput.join('')).toContain('user-shape\tBad Shape\tuser\tactive\t-\t');
   });
 });

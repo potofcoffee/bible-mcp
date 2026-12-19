@@ -44,6 +44,8 @@ Docker-first development and lifecycle commands:
   shell                  Open a shell in the development container
   import FILE MANIFEST   Import an OSIS edition with a validated JSON manifest
   versions               List imported edition summaries
+  invite [--admin]       Print a one-time account invitation URL
+  users [OPTIONS]        List, revoke, grant admin or set groups for local accounts
   backup DESTINATION     Create a private SQLite online backup (new file only)
   restore BACKUP --confirm  Restore a validated backup; requires app shutdown
   help                   Show this help
@@ -129,6 +131,7 @@ HELP
       dev npm run cli -- import /input/edition.osis /input/manifest.json
     ;;
   versions) compose run --rm dev npm run cli -- versions ;;
+  invite|users) compose run --rm dev npm run --silent cli -- "$command_name" "$@" ;;
   backup)
     if [ "$#" -ne 1 ]; then
       printf 'Usage: ./bible-mcp backup DESTINATION\n' >&2

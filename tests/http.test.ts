@@ -27,7 +27,6 @@ afterEach(async () => {
 function oauthConfig() {
   const parsed = parseOAuthConfiguration({
     publicBaseUrl: 'https://bible.example.test',
-    issuer: 'https://identity.example.test',
     requiredScope: 'bible:read',
   });
   if (!parsed.ok) throw new Error('Test OAuth configuration is invalid');
@@ -112,10 +111,24 @@ describe('Bible HTTP resource server', () => {
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toEqual({
       resource: 'https://bible.example.test/mcp',
-      authorization_servers: ['https://identity.example.test'],
+      authorization_servers: ['https://bible.example.test'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['bible:read'],
     });
+    const serverMetadata = await fetch(`${origin}/.well-known/oauth-authorization-server`);
+    expect(serverMetadata.status).toBe(200);
+    expect(await serverMetadata.json()).toMatchObject({
+      issuer: 'https://bible.example.test',
+      authorization_endpoint: 'https://bible.example.test/oauth/authorize',
+      token_endpoint: 'https://bible.example.test/oauth/token',
+      registration_endpoint: 'https://bible.example.test/oauth/register',
+      client_id_metadata_document_supported: false,
+    });
+    const openidMetadata = await fetch(`${origin}/.well-known/openid-configuration`);
+    expect(openidMetadata.status).toBe(200);
+    expect(await openidMetadata.json()).toEqual(
+      await (await fetch(`${origin}/.well-known/oauth-authorization-server`)).json(),
+    );
   });
 
   it('requires a bearer token, validates its resource identity, and enforces the required scope', async () => {
@@ -126,6 +139,8 @@ describe('Bible HTTP resource server', () => {
     const missing = await fetch(resource, { method: 'POST' });
     expect(missing.status).toBe(401);
     expect(missing.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect(missing.headers.get('www-authenticate')).toContain('scope="bible:read"');
+    expect(missing.headers.get('www-authenticate')).not.toContain('invalid_token');
 
     const invalid = await fetch(resource, {
       method: 'POST',
@@ -133,6 +148,7 @@ describe('Bible HTTP resource server', () => {
     });
     expect(invalid.status).toBe(401);
     expect(invalid.headers.get('www-authenticate')).toContain('invalid_token');
+    expect(invalid.headers.get('www-authenticate')).toContain('scope="bible:read"');
 
     const wrongScope = await fetch(resource, {
       method: 'POST',
@@ -140,6 +156,7 @@ describe('Bible HTTP resource server', () => {
     });
     expect(wrongScope.status).toBe(403);
     expect(wrongScope.headers.get('www-authenticate')).toContain('insufficient_scope');
+    expect(wrongScope.headers.get('www-authenticate')).toContain('scope="bible:read"');
   });
 
   it('rejects disallowed browser origins and supports exact-origin preflight', async () => {
@@ -212,6 +229,28 @@ describe('Bible HTTP resource server', () => {
         })
       ).status,
     ).toBe(403);
+    expect(
+      (
+        await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`, {
+          headers: { origin: 'not a URL' },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await fetch(`${origin}/mcp`, { headers: { authorization: 'Bearer valid-token' } })).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${origin}/mcp`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer valid-token',
+            'content-type': 'application/json',
+          },
+          body: 'null',
+        })
+      ).status,
+    ).toBe(400);
     expect((await fetch(`${origin}/missing`)).status).toBe(404);
     expect(
       (
@@ -295,6 +334,16 @@ describe('Bible HTTP resource server', () => {
     const initialized = await initializeRequest(origin);
     const id = initialized.headers.get('mcp-session-id');
     expect(id).toBeTruthy();
+    const malformedSessionBody = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer valid-token',
+        'content-type': 'application/json',
+        'mcp-session-id': id ?? '',
+      },
+      body: '{',
+    });
+    expect(malformedSessionBody.status).toBe(400);
     const wrongOwner = await fetch(`${origin}/mcp`, {
       method: 'DELETE',
       headers: { authorization: 'Bearer other-user-token', 'mcp-session-id': id ?? '' },
@@ -337,6 +386,15 @@ describe('Bible HTTP resource server', () => {
     try {
       await client.connect(transport);
       const tools = await client.listTools();
+      expect(
+        tools.tools.every(
+          (tool) =>
+            JSON.stringify(tool['_meta']) ===
+            JSON.stringify({
+              securitySchemes: [{ type: 'oauth2', scopes: ['bible:read'] }],
+            }),
+        ),
+      ).toBe(true);
       expect(tools.tools.map((tool) => tool.name)).toEqual([
         'get_sermon_archive',
         'list_versions',

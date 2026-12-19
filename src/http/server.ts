@@ -4,8 +4,9 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { getProtectedResourceMetadata } from '../auth/oauth.js';
+import { getAuthorizationServerMetadata, getProtectedResourceMetadata } from '../auth/oauth.js';
 import type { OAuthConfiguration, OAuthPrincipal } from '../auth/oauth.js';
+import type { AuthRouteHandler } from '../auth/routes.js';
 import type { SermonArchiveReader } from '../archive/reader.js';
 import type { EditionEntitlement } from '../domain/rights.js';
 import type { VersificationMapping } from '../domain/versification.js';
@@ -29,6 +30,7 @@ export interface BibleHttpServerOptions {
   readonly usageTracker?: QuotationUsageTracker;
   readonly sermonArchiveReader?: SermonArchiveReader;
   readonly oauth?: BibleHttpOAuthOptions;
+  readonly authHandler?: AuthRouteHandler;
   readonly reportError?: (error: Error) => void;
   readonly sessionLimit?: number;
   readonly sessionIdleMs?: number;
@@ -39,6 +41,7 @@ interface McpSession {
   readonly transport: StreamableHTTPServerTransport;
   readonly subjectId: string;
   readonly groups: readonly string[];
+  readonly scopes: readonly string[];
   lastUsedAt: number;
 }
 
@@ -78,14 +81,15 @@ function corsHeaders(request: IncomingMessage, publicOrigin: string): Record<str
   };
 }
 
-function resourceMetadataUrl(config: OAuthConfiguration): string {
-  return config.metadataUrl;
-}
-
-function sendUnauthorized(response: ServerResponse, metadataUrl: string, invalid: boolean): void {
+function sendUnauthorized(
+  response: ServerResponse,
+  metadataUrl: string,
+  scope: string,
+  invalid: boolean,
+): void {
   const challenge = invalid
-    ? `Bearer error="invalid_token", resource_metadata="${metadataUrl}"`
-    : `Bearer resource_metadata="${metadataUrl}"`;
+    ? `Bearer error="invalid_token", resource_metadata="${metadataUrl}", scope="${scope}"`
+    : `Bearer resource_metadata="${metadataUrl}", scope="${scope}"`;
   sendJson(
     response,
     401,
@@ -94,13 +98,13 @@ function sendUnauthorized(response: ServerResponse, metadataUrl: string, invalid
   );
 }
 
-function sendInsufficientScope(response: ServerResponse, config: OAuthConfiguration): void {
+function sendInsufficientScope(response: ServerResponse, metadataUrl: string, scope: string): void {
   sendJson(
     response,
     403,
     { error: 'insufficient_scope' },
     {
-      'www-authenticate': `Bearer error="insufficient_scope", scope="${config.requiredScope}", resource_metadata="${resourceMetadataUrl(config)}"`,
+      'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${metadataUrl}"`,
     },
   );
 }
@@ -149,10 +153,13 @@ async function readJsonBody(
 
 function samePrincipal(session: McpSession, principal: OAuthPrincipal): boolean {
   const currentGroups = [...principal.groups].sort();
+  const currentScopes = [...principal.scopes].sort();
   return (
     session.subjectId === principal.id &&
     session.groups.length === currentGroups.length &&
-    session.groups.every((group, index) => group === currentGroups[index])
+    session.groups.every((group, index) => group === currentGroups[index]) &&
+    session.scopes.length === currentScopes.length &&
+    session.scopes.every((scope, index) => scope === currentScopes[index])
   );
 }
 
@@ -183,11 +190,7 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const requestUrl = new URL(request.url ?? '/', 'http://localhost');
     const oauth = options.oauth;
-    const mcpPath = oauth === undefined ? '/mcp' : new URL(oauth.config.resource).pathname;
-    const metadataPath =
-      oauth === undefined
-        ? '/.well-known/oauth-protected-resource/mcp'
-        : new URL(oauth.config.metadataUrl).pathname;
+    const mcpPath = '/mcp';
 
     if (requestUrl.pathname === '/health') {
       if (request.method !== 'GET') {
@@ -195,11 +198,16 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
         response.end();
         return;
       }
-      sendJson(response, 200, { status: 'ok' }, { 'cache-control': 'no-store' });
+      sendJson(response, 200, { status: 'ok' });
       return;
     }
 
-    if (requestUrl.pathname === metadataPath && oauth !== undefined) {
+    if (
+      oauth !== undefined &&
+      (requestUrl.pathname === '/.well-known/oauth-protected-resource/mcp' ||
+        requestUrl.pathname === '/.well-known/oauth-authorization-server' ||
+        requestUrl.pathname === '/.well-known/openid-configuration')
+    ) {
       if (request.method !== 'GET') {
         response.writeHead(405, { allow: 'GET' });
         response.end();
@@ -209,11 +217,20 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
         sendJson(response, 403, { error: 'origin_not_allowed' });
         return;
       }
-      sendJson(response, 200, getProtectedResourceMetadata(oauth.config), {
+      const metadata =
+        requestUrl.pathname === '/.well-known/oauth-protected-resource/mcp'
+          ? getProtectedResourceMetadata(oauth.config)
+          : getAuthorizationServerMetadata(oauth.config);
+      sendJson(response, 200, metadata, {
         'cache-control': 'public, max-age=300',
         ...corsHeaders(request, oauth.config.publicBaseUrl),
       });
       return;
+    }
+
+    if (options.authHandler !== undefined) {
+      const handled = await options.authHandler(request, response, requestUrl);
+      if (handled) return;
     }
 
     if (requestUrl.pathname !== mcpPath) {
@@ -245,11 +262,11 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
           400,
           { error: 'invalid_request' },
           {
-            'www-authenticate': `Bearer error="invalid_request", resource_metadata="${oauth.config.metadataUrl}"`,
+            'www-authenticate': `Bearer error="invalid_request", resource_metadata="${oauth.config.metadataUrl}", scope="${oauth.config.requiredScope}"`,
           },
         );
       } else {
-        sendUnauthorized(response, oauth.config.metadataUrl, false);
+        sendUnauthorized(response, oauth.config.metadataUrl, oauth.config.requiredScope, false);
       }
       return;
     }
@@ -263,11 +280,11 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
       return;
     }
     if (principal === undefined) {
-      sendUnauthorized(response, oauth.config.metadataUrl, true);
+      sendUnauthorized(response, oauth.config.metadataUrl, oauth.config.requiredScope, true);
       return;
     }
     if (!principal.scopes.includes(oauth.config.requiredScope)) {
-      sendInsufficientScope(response, oauth.config);
+      sendInsufficientScope(response, oauth.config.metadataUrl, oauth.config.requiredScope);
       return;
     }
     if (request.method !== 'POST' && request.method !== 'GET' && request.method !== 'DELETE') {
@@ -299,19 +316,15 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
         sendJson(response, 400, { error: 'session_required' });
         return;
       }
-      for (const [id, activeSession] of sessions) {
-        if (Date.now() - activeSession.lastUsedAt > sessionIdleMs) {
-          closeSession(id, activeSession);
-        }
-      }
       if (sessions.size >= sessionLimit) {
         sendJson(response, 503, { error: 'session_limit' });
         return;
       }
       const mcpServer = createBibleMcpServer({
         repository: options.repository,
-        subject: principal,
+        subject: { id: principal.id, groups: principal.groups },
         entitlements,
+        scope: oauth.config.requiredScope,
         ...(options.versificationMappings === undefined
           ? {}
           : { versificationMappings: options.versificationMappings }),
@@ -323,11 +336,13 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
       await mcpServer.connect(transport);
       const groups = [...principal.groups].sort();
+      const scopes = [...principal.scopes].sort();
       session = {
         server: mcpServer,
         transport,
         subjectId: principal.id,
         groups,
+        scopes,
         lastUsedAt: Date.now(),
       };
       const parsedBody = body.value;
@@ -359,6 +374,8 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
   };
 
   const server = createServer((request, response) => {
+    response.setHeader('x-content-type-options', 'nosniff');
+    response.setHeader('referrer-policy', 'no-referrer');
     void handle(request, response).catch((error: unknown) => {
       reportError(error instanceof Error ? error : new Error('HTTP request failed.'));
       if (!response.headersSent) sendJson(response, 500, { error: 'internal_error' });

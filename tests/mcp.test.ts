@@ -856,4 +856,178 @@ describe('Bible MCP tools', () => {
       database.close();
     }
   });
+  it('handles unavailable editions, invalid references and persistent limits without a tracker', async () => {
+    const { database, repository, edition } = fixture();
+    const { client, server } = await connectedClient(repository, []);
+    try {
+      const noVersions = await client.callTool({ name: 'list_versions', arguments: {} });
+      expect(noVersions.content).toContainEqual({
+        type: 'text',
+        text: 'No editions are available.',
+      });
+      const unauthorizedBatch = await client.callTool({
+        name: 'get_passages',
+        arguments: { version: 'mcp-fixture', references: ['Gen.1.1'] },
+      });
+      expect(unauthorizedBatch.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+      database.close();
+    }
+
+    const deniedFixture = fixture();
+    const deniedClient = await connectedClient(deniedFixture.repository, [entitlement]);
+    try {
+      const missing = await deniedClient.client.callTool({
+        name: 'get_passage',
+        arguments: { version: 'missing-edition', reference: 'Gen.1.1' },
+      });
+      expect(missing.isError).toBe(true);
+      expect(JSON.stringify(missing)).toContain('unavailable');
+      const missingInfo = await deniedClient.client.callTool({
+        name: 'get_version_info',
+        arguments: { version: 'missing-edition' },
+      });
+      expect(missingInfo.isError).toBe(true);
+      const missingBooks = await deniedClient.client.callTool({
+        name: 'list_books',
+        arguments: { version: 'missing-edition' },
+      });
+      expect(missingBooks.isError).toBe(true);
+      const invalidReference = await deniedClient.client.callTool({
+        name: 'resolve_reference',
+        arguments: { version: 'mcp-fixture', reference: '---' },
+      });
+      expect(invalidReference.isError).toBe(true);
+      const invalidBatchReference = await deniedClient.client.callTool({
+        name: 'get_passages',
+        arguments: { version: 'mcp-fixture', references: ['---'] },
+      });
+      expect(invalidBatchReference.isError).toBe(true);
+      const missingBatchEdition = await deniedClient.client.callTool({
+        name: 'get_passages',
+        arguments: { version: 'missing-edition', references: ['Gen.1.1'] },
+      });
+      expect(missingBatchEdition.isError).toBe(true);
+      const invalidComparisonReference = await deniedClient.client.callTool({
+        name: 'compare_editions',
+        arguments: {
+          fromVersion: 'mcp-fixture',
+          toVersion: 'target-edition',
+          reference: '---',
+        },
+      });
+      expect(invalidComparisonReference.isError).toBe(true);
+    } finally {
+      await deniedClient.client.close();
+      await deniedClient.server.close();
+      deniedFixture.database.close();
+    }
+
+    const missingEditionComparison = fixture({ type: 'unlimited' });
+    missingEditionComparison.repository.importEdition(
+      { ...edition, id: 'target-edition', title: 'Target Edition' },
+      {
+        checksum: 'b'.repeat(64),
+        bytesRead: 1,
+        verses: [
+          {
+            originalOsisId: 'Gen.1.1',
+            osisIds: ['Gen.1.1'],
+            lookupIds: ['Gen.1.1'],
+            text: 'target verse',
+            markup: [],
+            sourceOrder: 0,
+          },
+        ],
+      },
+    );
+    const compareClient = await connectedClient(missingEditionComparison.repository, [
+      entitlement,
+      { ...entitlement, editionId: 'target-edition' },
+    ]);
+    try {
+      const invalidSource = await compareClient.client.callTool({
+        name: 'compare_editions',
+        arguments: {
+          fromVersion: 'mcp-fixture',
+          toVersion: 'target-edition',
+          reference: '---',
+        },
+      });
+      expect(invalidSource.isError).toBe(true);
+      const missingSourceEdition = await compareClient.client.callTool({
+        name: 'compare_editions',
+        arguments: {
+          fromVersion: 'missing-edition',
+          toVersion: 'target-edition',
+          reference: 'Gen.1.1',
+        },
+      });
+      expect(missingSourceEdition.isError).toBe(true);
+    } finally {
+      await compareClient.client.close();
+      await compareClient.server.close();
+      missingEditionComparison.database.close();
+    }
+
+    const persistentFixture = fixture({
+      type: 'maximum',
+      amount: 100,
+      unit: 'verses',
+      scope: 'per-user',
+    });
+    const persistentClient = await connectedClient(persistentFixture.repository, [entitlement]);
+    try {
+      const result = await persistentClient.client.callTool({
+        name: 'get_passage',
+        arguments: { version: 'mcp-fixture', reference: 'Gen.1.1' },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain('exceeds the edition quotation limit');
+    } finally {
+      await persistentClient.client.close();
+      await persistentClient.server.close();
+      persistentFixture.database.close();
+    }
+
+    const largeDatabase = createBibleDatabase(':memory:');
+    const largeRepository = new BibleRepository(largeDatabase);
+    largeRepository.importEdition(manifest({ type: 'unlimited' }), {
+      checksum: 'c'.repeat(64),
+      bytesRead: 1,
+      verses: Array.from({ length: 101 }, (_, index) => {
+        const number = index + 1;
+        const id = `Gen.1.${number.toString()}`;
+        return {
+          originalOsisId: id,
+          osisIds: [id],
+          lookupIds: [id],
+          text: `synthetic verse ${number.toString()}`,
+          markup: [],
+          sourceOrder: index,
+        };
+      }),
+    });
+    const largeClient = await connectedClient(largeRepository, [entitlement]);
+    try {
+      const singleRange = await largeClient.client.callTool({
+        name: 'get_passage',
+        arguments: { version: 'mcp-fixture', reference: 'Gen.1.1-101' },
+      });
+      expect(singleRange.isError).toBe(true);
+      expect(JSON.stringify(singleRange)).toContain('exceeds the server response limit');
+      const batchRange = await largeClient.client.callTool({
+        name: 'get_passages',
+        arguments: { version: 'mcp-fixture', references: ['Gen.1.1-101'] },
+      });
+      expect(batchRange.isError).toBe(true);
+      expect(JSON.stringify(batchRange)).toContain('exceeds the server response limit');
+    } finally {
+      await largeClient.client.close();
+      await largeClient.server.close();
+      largeDatabase.close();
+    }
+  });
 });

@@ -7,6 +7,10 @@ import Database from 'better-sqlite3';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
+import { revokeOAuthGrantArtifacts } from './auth/adapter.js';
+import { createInvitation } from './auth/invitations.js';
+import { parseOAuthConfiguration } from './auth/oauth.js';
+import { initializeAuthSchema } from './auth/schema.js';
 import { parseOsisStream } from './ingest/osis.js';
 import { createBibleDatabase, BibleRepository } from './storage/sqlite.js';
 
@@ -17,6 +21,7 @@ export async function runCli(
   binaryOutput: (bytes: Uint8Array) => void | Promise<void> = async (bytes) => {
     if (!process.stdout.write(bytes)) await once(process.stdout, 'drain');
   },
+  environment: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const [command, ...args] = arguments_;
   if (command === 'versions' && args.length === 0) {
@@ -62,6 +67,31 @@ export async function runCli(
     }
     return;
   }
+  if (command === 'invite' && (args.length === 0 || (args.length === 1 && args[0] === '--admin'))) {
+    const parsedBaseUrl = parseOAuthConfiguration({
+      publicBaseUrl: environment['PUBLIC_BASE_URL']?.trim() ?? '',
+      requiredScope: 'bible:read',
+    });
+    if (!parsedBaseUrl.ok) {
+      throw new Error('PUBLIC_BASE_URL must be a valid HTTPS origin or loopback HTTP URL.');
+    }
+    const { database } = await openRepository(dataDirectory);
+    try {
+      const accountCount = (
+        database.prepare('SELECT count(*) AS count FROM users').get() as { count: number }
+      ).count;
+      const token = createInvitation(database, args.includes('--admin') || accountCount === 0);
+      output(`${parsedBaseUrl.value.issuer}/invite?token=${encodeURIComponent(token)}\n`);
+    } finally {
+      database.close();
+      await normalizeDatabaseOwnership(dataDirectory);
+    }
+    return;
+  }
+  if (command === 'users') {
+    await runUsersCommand(args, dataDirectory, output);
+    return;
+  }
   if (command === 'backup' && args.length === 1) {
     const destination = args[0];
     if (destination === undefined) throw new Error('Invalid backup arguments.');
@@ -76,13 +106,110 @@ export async function runCli(
     return;
   }
   throw new Error(
-    'Usage: bible-mcp import FILE MANIFEST | versions | backup DESTINATION | restore BACKUP --confirm',
+    'Usage: bible-mcp import FILE MANIFEST | versions | invite [--admin] | users [--revoke ID|--grant-admin ID|--groups ID GROUP...] | backup DESTINATION | restore BACKUP --confirm',
   );
+}
+
+async function runUsersCommand(
+  args: readonly string[],
+  dataDirectory: string,
+  output: (text: string) => void,
+): Promise<void> {
+  const userId = (value: string | undefined): string => {
+    if (value === undefined || !/^[A-Za-z0-9_-]{1,200}$/u.test(value)) {
+      throw new Error('Usage: bible-mcp users [--revoke ID|--grant-admin ID|--groups ID GROUP...]');
+    }
+    return value;
+  };
+  const { database } = await openRepository(dataDirectory);
+  try {
+    if (args.length === 0) {
+      const users = database
+        .prepare(
+          `SELECT id, display_name, is_admin, groups_json, created_at, revoked_at
+           FROM users ORDER BY created_at`,
+        )
+        .all() as Array<{
+        id: string;
+        display_name: string;
+        is_admin: number;
+        groups_json: string;
+        created_at: string;
+        revoked_at: string | null;
+      }>;
+      for (const user of users) {
+        let groups: string[] = [];
+        try {
+          const parsed: unknown = JSON.parse(user.groups_json);
+          if (Array.isArray(parsed) && parsed.every((group) => typeof group === 'string')) {
+            groups = parsed;
+          }
+        } catch {
+          groups = [];
+        }
+        output(
+          `${user.id}\t${user.display_name}\t${user.is_admin === 1 ? 'administrator' : 'user'}\t${user.revoked_at === null ? 'active' : 'revoked'}\t${groups.join(',') || '-'}\t${user.created_at}\n`,
+        );
+      }
+      return;
+    }
+    if (args[0] === '--revoke' && args.length === 2) {
+      const id = userId(args[1]);
+      const revoked = database.transaction((): boolean => {
+        const revokedAt = new Date().toISOString();
+        const result = database
+          .prepare('UPDATE users SET revoked_at=? WHERE id=? AND revoked_at IS NULL')
+          .run(revokedAt, id);
+        if (result.changes === 0) return false;
+        database.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        const grants = database
+          .prepare('SELECT id FROM oauth_grants WHERE user_id=?')
+          .all(id) as Array<{ id: string }>;
+        database
+          .prepare('UPDATE oauth_grants SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL')
+          .run(revokedAt, id);
+        for (const grant of grants) revokeOAuthGrantArtifacts(database, grant.id);
+        return true;
+      })();
+      if (!revoked) throw new Error('User account not found or already revoked.');
+      output('User account and authorizations revoked.\n');
+      return;
+    }
+    if (args[0] === '--grant-admin' && args.length === 2) {
+      const id = userId(args[1]);
+      const result = database
+        .prepare('UPDATE users SET is_admin=1 WHERE id=? AND revoked_at IS NULL')
+        .run(id);
+      if (result.changes === 0) throw new Error('User account not found or revoked.');
+      output('Administrator role granted.\n');
+      return;
+    }
+    if (args[0] === '--groups' && args.length >= 3) {
+      const id = userId(args[1]);
+      const groups = args.slice(2);
+      if (
+        groups.some((group) => !/^[\x21\x23-\x5B\x5D-\x7E]{1,100}$/u.test(group) || group === '-')
+      ) {
+        throw new Error('Group identifiers must be non-empty printable tokens without whitespace.');
+      }
+      const result = database
+        .prepare('UPDATE users SET groups_json=? WHERE id=? AND revoked_at IS NULL')
+        .run(JSON.stringify([...new Set(groups)]), id);
+      if (result.changes === 0) throw new Error('User account not found or revoked.');
+      output('User groups updated.\n');
+      return;
+    }
+    throw new Error('Usage: bible-mcp users [--revoke ID|--grant-admin ID|--groups ID GROUP...]');
+  } finally {
+    database.close();
+    await normalizeDatabaseOwnership(dataDirectory);
+  }
 }
 
 async function openRepository(dataDirectory: string) {
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   const database = createBibleDatabase(join(dataDirectory, 'bible.sqlite'));
+  initializeAuthSchema(database);
   return { database, repository: new BibleRepository(database) };
 }
 
@@ -125,8 +252,12 @@ async function normalizeDatabaseOwnership(dataDirectory: string): Promise<void> 
   const gid = parseContainerId(process.env['DATA_GID']);
   if (uid === undefined || gid === undefined) return;
   const databasePath = join(dataDirectory, 'bible.sqlite');
-  await chown(databasePath, uid, gid);
-  await chmod(databasePath, 0o600);
+  for (const suffix of ['', '-wal', '-shm']) {
+    const filePath = `${databasePath}${suffix}`;
+    if (!(await pathExists(filePath))) continue;
+    await chown(filePath, uid, gid);
+    await chmod(filePath, 0o600);
+  }
 }
 
 function parseContainerId(value: string | undefined): number | undefined {

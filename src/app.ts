@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  discoverOAuthKeySet,
-  parseOAuthConfiguration,
-  verifyOAuthAccessToken,
-} from './auth/oauth.js';
+import { parseOAuthConfiguration } from './auth/oauth.js';
+import type { OAuthConfiguration } from './auth/oauth.js';
+import { createOAuthProvider, loadAuthSecret, verifyBibleAccessToken } from './auth/provider.js';
+import { createAuthRouteHandler } from './auth/routes.js';
+import { initializeAuthSchema } from './auth/schema.js';
 import { parseEditionEntitlements } from './domain/rights.js';
 import { parseVersificationMappings } from './domain/versification.js';
 import { createPersistentQuotationUsageTracker } from './domain/quota.js';
@@ -26,15 +26,11 @@ export interface BibleApplication {
 
 function configuredOAuth(
   environment: NodeJS.ProcessEnv,
-): readonly [string, string, string] | undefined {
+): { readonly publicBaseUrl: string; readonly requiredScope: string } | undefined {
   const publicBaseUrl = environment['PUBLIC_BASE_URL']?.trim() ?? '';
-  const issuer = environment['OAUTH_ISSUER']?.trim() ?? '';
+  if (publicBaseUrl.length === 0) return undefined;
   const requiredScope = environment['OAUTH_REQUIRED_SCOPE']?.trim() || 'bible:read';
-  if (publicBaseUrl.length === 0 && issuer.length === 0) return undefined;
-  if (publicBaseUrl.length === 0 || issuer.length === 0) {
-    throw new Error('PUBLIC_BASE_URL and OAUTH_ISSUER must be configured together.');
-  }
-  return [publicBaseUrl, issuer, requiredScope];
+  return { publicBaseUrl, requiredScope };
 }
 
 function usageHmacKey(value: string | undefined): Uint8Array | undefined {
@@ -61,6 +57,7 @@ export async function createBibleApplication(
   const versificationMappings = await loadVersificationMappings(mappingsFile);
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   const database = createBibleDatabase(join(dataDirectory, 'bible.sqlite'));
+  initializeAuthSchema(database);
   try {
     const repository = new BibleRepository(database);
     const key = usageHmacKey(options.environment['USAGE_HMAC_KEY']);
@@ -68,23 +65,35 @@ export async function createBibleApplication(
       key === undefined ? undefined : createPersistentQuotationUsageTracker(repository, key);
     const oauthSettings = configuredOAuth(options.environment);
     let oauth: BibleHttpOAuthOptions | undefined;
+    let authHandler: Awaited<ReturnType<typeof createAuthRouteHandler>> | undefined;
     if (oauthSettings !== undefined) {
       const parsed = parseOAuthConfiguration({
-        publicBaseUrl: oauthSettings[0],
-        issuer: oauthSettings[1],
-        requiredScope: oauthSettings[2],
+        publicBaseUrl: oauthSettings.publicBaseUrl,
+        requiredScope: oauthSettings.requiredScope,
       });
-      if (!parsed.ok) throw new Error('OAuth resource-server configuration is invalid.');
-      const keySet = await discoverOAuthKeySet(parsed.value.issuer);
+      if (!parsed.ok) throw new Error('OAuth authorization-server configuration is invalid.');
+      const config: OAuthConfiguration = parsed.value;
+      const production = options.environment['NODE_ENV'] === 'production';
+      const appSecret = await loadAuthSecret(dataDirectory, options.environment['APP_SECRET']);
+      const provider = await createOAuthProvider(database, {
+        dataDirectory,
+        config,
+        appSecret,
+        production,
+        reportError: options.reportError,
+      });
       oauth = {
-        config: parsed.value,
-        verifyAccessToken: (token) =>
-          verifyOAuthAccessToken(token, {
-            issuer: parsed.value.issuer,
-            resource: parsed.value.resource,
-            keySet,
-          }),
+        config,
+        verifyAccessToken: (token) => verifyBibleAccessToken(database, provider, config, token),
       };
+      authHandler = createAuthRouteHandler({
+        database,
+        provider,
+        oauthConfig: config,
+        appSecret,
+        production,
+        reportError: options.reportError,
+      });
     }
     const server = createBibleHttpServer({
       repository,
@@ -93,6 +102,7 @@ export async function createBibleApplication(
       ...(sermonArchiveReader === undefined ? {} : { sermonArchiveReader }),
       ...(usageTracker === undefined ? {} : { usageTracker }),
       ...(oauth === undefined ? {} : { oauth }),
+      ...(authHandler === undefined ? {} : { authHandler }),
       reportError: options.reportError,
     });
     let closed = false;

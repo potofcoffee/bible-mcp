@@ -1,5 +1,22 @@
 # MCP contract
 
+## Authentication and discovery
+
+The application is both an OAuth 2.0 authorization server and a protected MCP resource server. Configure the canonical public origin as `PUBLIC_BASE_URL` and point clients at `${PUBLIC_BASE_URL}/mcp`. When `PUBLIC_BASE_URL` is unset, `/mcp` returns HTTP 503 and only `/health` is available.
+
+- `/.well-known/oauth-protected-resource/mcp` publishes resource `${PUBLIC_BASE_URL}/mcp`, authorization server `${PUBLIC_BASE_URL}` and scope `bible:read` (or `OAUTH_REQUIRED_SCOPE`).
+- `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` publish authorization, token, registration, revocation and JWKS endpoints under `/oauth/`, Authorization Code with PKCE `S256`, public client authentication `none`, and refresh-token grants. CIMD is advertised as disabled.
+- `/oauth/register` implements RFC 7591 dynamic registration for public clients. Clients may omit `scope` metadata or request known scopes; unknown scopes, non-code response types, implicit or client-credential grants and non-HTTPS non-loopback redirect URIs are rejected. Registration grants no access.
+- `/oauth/authorize` requires a single resource matching `${PUBLIC_BASE_URL}/mcp`, only the configured scope (and optionally `openid`) and PKCE `S256`. After passkey sign-in the browser shows an explicit consent page; denied requests return `error=access_denied` with the RFC 9207 `iss` parameter.
+- `/oauth/token` issues opaque access tokens and rotating refresh tokens for public clients after consent. Refresh tokens are bound to the original resource and scope, are rejected on escalation, recheck the active user and revoke the entire token chain if a consumed token is replayed.
+- Every MCP request revalidates the access token's expiry, resource audience, client, active local grant, active user, scope and account groups. Revoking a grant under `/account` or revoking a user removes the provider grant and all tokens immediately.
+
+`/mcp` requires a bearer token with the configured scope. Missing bearer credentials return HTTP 401 with `WWW-Authenticate: Bearer resource_metadata="...", scope="bible:read"` without `invalid_token`; invalid tokens return HTTP 401 with `error="invalid_token"` and the same metadata/scope; valid tokens lacking the scope return HTTP 403 with `error="insufficient_scope"`. Browser origins are restricted to the configured public origin, and streamable HTTP sessions are bound to the authenticated subject, groups and scopes. The official MCP SDK Streamable HTTP transport publishes each tool's OAuth requirement in `tools/list` through `_meta.securitySchemes: [{ "type": "oauth2", "scopes": ["bible:read"] }]`.
+
+Local accounts, invitations and consent are separate from edition rights. Edition access is evaluated from the local account ID/groups against `entitlements.json`.
+
+## Tools
+
 Implemented read-only tools: `list_versions()`, `list_books(version)`, `get_version_info(version)`, `resolve_reference(version, reference)`, `get_verse(version, reference)`, `get_passage(version, reference)`, `get_passages(version, references)`, `get_formatted_passage(version, reference)`, `get_morphology(version, reference)`, `search_verses(version, query, limit)`, `compare_editions(fromVersion, toVersion, reference)`, and `get_sermon_archive()`. Every Bible text operation requires effective read, quote and AI-transmission permissions; morphology and Bible search also require analyze permission. `compare_editions` requires exact administrator-provided mappings from `/config/versification-mappings.json`; it never assumes identical versification or drops unmapped verses.
 
 `get_sermon_archive()` is available to authenticated MCP sessions when `ARCHIVE_URL` is configured. It fetches the configured HTTPS URL and passes the UTF-8 text through as one text result without parsing or transforming it; `structuredContent.source_url` identifies the source. Requests time out after 10 seconds, redirects are rejected, and responses over 16 MiB or invalid UTF-8 are rejected. An unconfigured or unavailable archive returns a safe tool error and does not affect Bible tools. The archive's usage rights are not inferred from Bible-edition entitlements; the tool reports the source URL without making a license claim.

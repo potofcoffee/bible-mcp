@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createBibleApplication } from '../src/app.js';
 
@@ -63,18 +61,8 @@ describe('application configuration', () => {
     application.close();
   });
 
-  it('rejects partial OAuth configuration and malformed entitlement policy at startup', async () => {
+  it('rejects malformed entitlement policy and invalid OAuth secret at startup', async () => {
     const directory = await temporaryDirectory();
-    await expect(
-      createBibleApplication({
-        environment: {
-          DATA_DIR: join(directory, 'partial'),
-          PUBLIC_BASE_URL: 'https://bible.test',
-        },
-        reportError: () => undefined,
-      }),
-    ).rejects.toThrow('PUBLIC_BASE_URL and OAUTH_ISSUER must be configured together.');
-
     const policy = join(directory, 'entitlements.json');
     await writeFile(policy, '[{"editionId":"private"}]', { mode: 0o600 });
     await expect(
@@ -83,6 +71,17 @@ describe('application configuration', () => {
         reportError: () => undefined,
       }),
     ).rejects.toThrow('The entitlement policy does not match the required schema.');
+
+    await expect(
+      createBibleApplication({
+        environment: {
+          DATA_DIR: join(directory, 'short-secret'),
+          PUBLIC_BASE_URL: 'https://bible.example.test',
+          APP_SECRET: 'too-short',
+        },
+        reportError: () => undefined,
+      }),
+    ).rejects.toThrow('Authentication secret must contain at least 32 characters.');
   });
 
   it('fails startup when explicit versification mapping configuration is malformed', async () => {
@@ -137,37 +136,34 @@ describe('application configuration', () => {
     ).rejects.toThrow('USAGE_HMAC_KEY must encode at least 32 bytes without padding.');
   });
 
-  it('discovers a configured loopback OAuth issuer during startup', async () => {
+  it('starts the built-in OAuth server and persists its secret and signing key', async () => {
     const directory = await temporaryDirectory();
-    let issuer = '';
-    const discoveryServer = createServer((request, response) => {
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(
-        JSON.stringify(
-          request.url === '/jwks' ? { keys: [] } : { issuer, jwks_uri: `${issuer}/jwks` },
-        ),
-      );
+    const data = join(directory, 'oauth-data');
+    const application = await createBibleApplication({
+      environment: {
+        DATA_DIR: data,
+        PUBLIC_BASE_URL: 'http://localhost:3000',
+      },
+      reportError: () => undefined,
     });
-    discoveryServer.listen(0, '127.0.0.1');
-    await once(discoveryServer, 'listening');
-    const address = discoveryServer.address();
-    if (address === null || typeof address === 'string') throw new Error('Expected TCP address.');
-    issuer = `http://127.0.0.1:${address.port.toString()}`;
-    let application: Awaited<ReturnType<typeof createBibleApplication>> | undefined;
     try {
-      application = await createBibleApplication({
-        environment: {
-          DATA_DIR: join(directory, 'oauth-data'),
-          PUBLIC_BASE_URL: 'https://bible.example.test',
-          OAUTH_ISSUER: issuer,
-        },
-        reportError: () => undefined,
-      });
+      expect((await readFile(join(data, 'auth-secret'), 'utf8')).length).toBeGreaterThanOrEqual(32);
+      const signingKey = JSON.parse(
+        await readFile(join(data, 'oauth-signing-key.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      expect(signingKey['kty']).toBe('RSA');
+      expect(signingKey['alg']).toBe('RS256');
     } finally {
-      application?.close();
-      discoveryServer.close();
-      await once(discoveryServer, 'close');
+      application.close();
     }
+    const restarted = await createBibleApplication({
+      environment: {
+        DATA_DIR: data,
+        PUBLIC_BASE_URL: 'http://localhost:3000',
+      },
+      reportError: () => undefined,
+    });
+    restarted.close();
   });
 
   it('accepts a canonical 32-byte quota key and rejects unreadable or malformed policy files', async () => {
@@ -191,11 +187,10 @@ describe('application configuration', () => {
         environment: {
           DATA_DIR: join(directory, 'oauth-invalid'),
           PUBLIC_BASE_URL: 'http://remote.example.test',
-          OAUTH_ISSUER: 'https://identity.example.test',
         },
         reportError: () => undefined,
       }),
-    ).rejects.toThrow('OAuth resource-server configuration is invalid.');
+    ).rejects.toThrow('OAuth authorization-server configuration is invalid.');
 
     const application = await createBibleApplication({
       environment: {

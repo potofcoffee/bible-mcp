@@ -18,6 +18,8 @@ services:
       ENTITLEMENTS_FILE: /config/entitlements.json
       VERSIFICATION_MAP_FILE: /config/versification-mappings.json
       ARCHIVE_URL: ${ARCHIVE_URL:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      OAUTH_REQUIRED_SCOPE: ${OAUTH_REQUIRED_SCOPE:-bible:read}
     init: true
     command: ['sh', '-c', 'while :; do sleep 3600; done']
 volumes:

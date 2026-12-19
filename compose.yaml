@@ -29,8 +29,8 @@ services:
       DATA_GID: '999'
       ENTITLEMENTS_FILE: /config/entitlements.json
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-      OAUTH_ISSUER: ${OAUTH_ISSUER:-}
       OAUTH_REQUIRED_SCOPE: ${OAUTH_REQUIRED_SCOPE:-bible:read}
+      APP_SECRET: ${APP_SECRET:-}
       ARCHIVE_URL: ${ARCHIVE_URL:-}
       USAGE_HMAC_KEY: ${USAGE_HMAC_KEY:-}
     volumes:
