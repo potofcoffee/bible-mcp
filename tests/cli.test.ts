@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { spawnSync } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,14 @@ describe('local administration commands', () => {
     await runCli(['versions'], dataPath, (value) => output.push(value));
     expect(output.join('')).toContain('Imported fixture: 1 verses; SHA-256');
     expect(output.join('')).toContain('fixture\tSynthetic Fixture\ten\tsynthetic\t1 verses');
+
+    const runtimeCli = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'versions'], {
+      cwd: process.cwd(),
+      env: { ...process.env, DATA_DIR: dataPath },
+      encoding: 'utf8',
+    });
+    expect(runtimeCli.status).toBe(0);
+    expect(runtimeCli.stdout).toContain('fixture\tSynthetic Fixture\ten\tsynthetic\t1 verses');
 
     const backupPath = join(directory, 'fixture-backup.sqlite');
     await runCli(['backup', backupPath], dataPath, (value) => output.push(value));

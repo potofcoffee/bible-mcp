@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import { parser as createParser } from 'sax';
+import sax from 'sax';
 import type { QualifiedTag, Tag } from 'sax';
 
 const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 128;
 const DEFAULT_MAX_VERSES = 1_000_000;
 const OSIS_NAMESPACE = 'http://www.bibletechnologies.net/2003/OSIS/namespace';
+const createParser: typeof sax.parser = sax.parser;
 
 export type OsisParseErrorCode =
   | 'malformed_xml'
