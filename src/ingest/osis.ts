@@ -77,6 +77,7 @@ interface ElementFrame {
   readonly element: string;
   verseRole: 'container' | 'start-marker' | 'end-marker' | undefined;
   readonly isNote: boolean;
+  readonly isMetadata: boolean;
 }
 
 function localName(tag: Tag | QualifiedTag): string {
@@ -150,6 +151,7 @@ export async function parseOsisStream(
   const parser = createParser(true, { xmlns: true });
   let activeVerse: ActiveVerse | undefined;
   let noteDepth = 0;
+  let metadataDepth = 0;
   let depth = 0;
   let bytesRead = 0;
   let rootSeen = false;
@@ -221,8 +223,19 @@ export async function parseOsisStream(
       );
     }
 
-    const frame: ElementFrame = { element, verseRole: undefined, isNote: element === 'note' };
-    if (element === 'note') noteDepth += 1;
+    const isMetadata =
+      element === 'header' ||
+      element === 'title' ||
+      element === 'titlePage' ||
+      (element === 'div' && getAttribute(tag, 'type') === 'front');
+    const frame: ElementFrame = {
+      element,
+      verseRole: undefined,
+      isNote: element === 'note',
+      isMetadata,
+    };
+    if (frame.isNote) noteDepth += 1;
+    if (isMetadata) metadataDepth += 1;
 
     if (element === 'verse') {
       const startId = getAttribute(tag, 'sID');
@@ -297,11 +310,12 @@ export async function parseOsisStream(
       activeVerse.markup.push({ kind: 'end', element: elementName });
     }
     if (frame.isNote) noteDepth -= 1;
+    if (frame.isMetadata) metadataDepth -= 1;
     depth -= 1;
   };
   parser.ontext = (text) => {
     if (activeVerse === undefined) {
-      if (text.trim().length > 0) {
+      if (text.trim().length > 0 && metadataDepth === 0) {
         throw parseError(
           'unsupported_text',
           'Non-verse text occurs outside a verse; import was stopped to avoid text loss.',
@@ -314,7 +328,7 @@ export async function parseOsisStream(
   };
   parser.oncdata = (text) => {
     if (activeVerse === undefined) {
-      if (text.trim().length > 0) {
+      if (text.trim().length > 0 && metadataDepth === 0) {
         throw parseError(
           'unsupported_text',
           'CDATA text occurs outside a verse; import was stopped to avoid text loss.',

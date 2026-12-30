@@ -166,10 +166,28 @@ describe('parseOsisStream', () => {
     ).rejects.toMatchObject({ code: 'verse_limit' });
   });
 
-  it('rejects non-whitespace text outside a verse with an actionable diagnostic', async () => {
+  it('skips metadata headers, titles and front matter outside verses', async () => {
+    const xml = `<osis xmlns="${namespace}"><osisText>
+      <header><work><title>Edition title</title><rights>Copyright notice</rights></work></header>
+      <div type="front"><titlePage><p>Title page text</p></titlePage><div type="x-license"><title>License</title><p>License text</p></div></div>
+      <div type="book" osisID="Gen"><title type="main">Genesis</title><chapter osisID="Gen.1"><title>Chapter One</title><verse osisID="Gen.1.1">In the beginning</verse></chapter></div>
+    </osisText></osis>`;
+    const parsed = await parseOsisStream(streamXml(xml, 7));
+
+    expect(parsed.verses).toHaveLength(1);
+    expect(parsed.verses[0]).toMatchObject({
+      osisIds: ['Gen.1.1'],
+      text: 'In the beginning',
+    });
+  });
+
+  it('rejects unexpected non-whitespace text outside a verse', async () => {
     await expect(
-      parseOsisStream(streamXml(envelope('<title>Unsupported heading</title>'))),
+      parseOsisStream(streamXml(envelope('<p>Unsupported heading</p>'))),
     ).rejects.toBeInstanceOf(OsisParseError);
+    await expect(
+      parseOsisStream(streamXml(envelope('<p>Unsupported heading</p>'))),
+    ).rejects.toMatchObject({ code: 'unsupported_text' });
   });
 
   it('requires OSIS elements to use the OSIS namespace', async () => {
@@ -214,7 +232,7 @@ describe('parseOsisStream', () => {
 
   it('rejects non-whitespace CDATA outside a verse without discarding it', async () => {
     await expect(
-      parseOsisStream(streamXml(envelope('<title><![CDATA[unmapped text]]></title>'))),
+      parseOsisStream(streamXml(envelope('<p><![CDATA[unmapped text]]></p>'))),
     ).rejects.toMatchObject({ code: 'unsupported_text' });
   });
 });
