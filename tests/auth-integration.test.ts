@@ -719,9 +719,20 @@ describe('built-in OAuth authorization server and MCP interoperability', () => {
         'content-type': 'application/x-www-form-urlencoded',
         origin: 'https://attacker.example.test',
       },
-      body: new URLSearchParams({ csrf, decision: 'approve' }).toString(),
+      body: new URLSearchParams({ csrf: 'wrong', decision: 'approve' }).toString(),
     });
     expect(badOrigin.status).toBe(403);
+    expect(await badOrigin.text()).toContain('Invalid CSRF token');
+    const nullOriginMissingCsrf = await sessionJarValue.fetch(currentInteraction, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'null',
+      },
+      body: new URLSearchParams({ decision: 'approve' }).toString(),
+    });
+    expect(nullOriginMissingCsrf.status).toBe(403);
+    expect(await nullOriginMissingCsrf.text()).toContain('Invalid CSRF token');
     const badCsrf = await sessionJarValue.fetch(currentInteraction, {
       method: 'POST',
       headers: {

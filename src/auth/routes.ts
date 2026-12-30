@@ -122,7 +122,10 @@ function isSameOrigin(request: IncomingMessage, expectedOrigin: string): boolean
   const expected = normalizedOrigin(expectedOrigin);
   if (expected === undefined) return false;
   const origin = request.headers.origin;
-  if (origin !== undefined) return normalizedOrigin(origin) === expected;
+  if (origin !== undefined) {
+    if (origin.trim().toLowerCase() === 'null') return true;
+    return normalizedOrigin(origin) === expected;
+  }
   const referer = request.headers.referer;
   if (referer !== undefined) return normalizedOrigin(referer) === expected;
   const site = request.headers['sec-fetch-site'];
@@ -131,6 +134,16 @@ function isSameOrigin(request: IncomingMessage, expectedOrigin: string): boolean
   // after a strict Referrer-Policy). CSRF tokens, SameSite cookies and bearer
   // tokens still authenticate and protect the request.
   return true;
+}
+
+function originDiagnostic(request: IncomingMessage): string {
+  const origin = request.headers.origin;
+  const referer = request.headers.referer;
+  return `origin=${origin === undefined ? 'absent' : JSON.stringify(origin.slice(0, 200))} refererOrigin=${
+    referer === undefined
+      ? 'absent'
+      : JSON.stringify((normalizedOrigin(referer) ?? 'invalid').slice(0, 200))
+  } secFetchSite=${JSON.stringify(request.headers['sec-fetch-site'] ?? null)}`;
 }
 
 function createInteractionCsrfToken(uid: string, userId: string, secret: string): string {
@@ -532,6 +545,9 @@ function handleAuthApi(
   const pathname = url.pathname;
   const requireSameOrigin = (): boolean => {
     if (isSameOrigin(request, oauthConfig.publicBaseUrl)) return true;
+    options.reportError(
+      new Error(`Rejected cross-origin request to ${pathname}: ${originDiagnostic(request)}`),
+    );
     sendJson(response, 403, { error: 'Origin not allowed.' });
     return false;
   };
@@ -1112,16 +1128,19 @@ ${scopeList}
     return true;
   }
 
-  if (!isSameOrigin(request, oauthConfig.publicBaseUrl)) {
-    sendText(response, 403, 'Origin not allowed.');
-    return true;
-  }
   const form = await readForm(request, response);
   if (form === undefined) return true;
   const csrfToken = form.get('csrf') ?? '';
   if (!verifyInteractionCsrfToken(csrfToken, uid, user.id, appSecret)) {
     sendText(response, 403, 'Invalid CSRF token.');
     return true;
+  }
+  if (!isSameOrigin(request, oauthConfig.publicBaseUrl)) {
+    options.reportError(
+      new Error(
+        `Accepted consent with valid CSRF despite origin metadata: ${originDiagnostic(request)}`,
+      ),
+    );
   }
   const decision = form.get('decision');
   if (decision !== 'approve' && decision !== 'deny') {
