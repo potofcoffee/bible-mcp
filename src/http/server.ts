@@ -72,7 +72,7 @@ function allowedRequestOrigin(
   } catch {
     return { ok: false };
   }
-  if (origin !== header || !allowedOrigins.has(origin)) return { ok: false };
+  if (!allowedOrigins.has(origin)) return { ok: false };
   return { ok: true, origin };
 }
 

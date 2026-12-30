@@ -125,7 +125,12 @@ function isSameOrigin(request: IncomingMessage, expectedOrigin: string): boolean
   if (origin !== undefined) return normalizedOrigin(origin) === expected;
   const referer = request.headers.referer;
   if (referer !== undefined) return normalizedOrigin(referer) === expected;
-  return request.headers['sec-fetch-site'] === 'same-origin';
+  const site = request.headers['sec-fetch-site'];
+  if (site !== undefined) return site === 'same-origin';
+  // No browser origin metadata was supplied (for example a same-origin form POST
+  // after a strict Referrer-Policy). CSRF tokens, SameSite cookies and bearer
+  // tokens still authenticate and protect the request.
+  return true;
 }
 
 function createInteractionCsrfToken(uid: string, userId: string, secret: string): string {

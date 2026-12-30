@@ -18,7 +18,7 @@ The application binds its HTTP server inside the container; Compose publishes no
 
 ## Passkey accounts and local administration
 
-Accounts use WebAuthn passkeys only. Invitations are random 256-bit one-time tokens valid for 24 hours; only their SHA-256 hashes are stored. The first registered account is an administrator. RP ID and origin are derived from `PUBLIC_BASE_URL`. Production session cookies use the `__Host-bible_mcp` name with `Secure`, `HttpOnly` and `SameSite=Strict`; session tokens are stored only as hashes. Passkey API calls require same-origin requests, and OAuth consent submissions require same-origin requests plus a user- and interaction-bound CSRF token.
+Accounts use WebAuthn passkeys only. Invitations are random 256-bit one-time tokens valid for 24 hours; only their SHA-256 hashes are stored. The first registered account is an administrator. RP ID and origin are derived from `PUBLIC_BASE_URL`. Production session cookies use the `__Host-bible_mcp` name with `Secure`, `HttpOnly` and `SameSite=Strict`; session tokens are stored only as hashes. Passkey API calls require same-origin requests when the browser supplies `Origin`, `Referer` or `Sec-Fetch-Site` metadata, and OAuth consent submissions require a user- and interaction-bound CSRF token plus a `SameSite=Strict` session cookie.
 
 Administrators use the containerized CLI to invite accounts, grant administrator rights, assign groups and revoke accounts. Entitlements reference local account IDs and groups. Authentication does not grant edition permissions; missing `entitlements.json` entries deny access.
 

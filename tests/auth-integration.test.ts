@@ -696,6 +696,13 @@ describe('built-in OAuth authorization server and MCP interoperability', () => {
       body: new URLSearchParams({ decision: 'approve' }).toString(),
     });
     expect(missingCsrf.status).toBe(403);
+    const noOriginMissingCsrf = await sessionJarValue.fetch(currentInteraction, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ decision: 'approve' }).toString(),
+    });
+    expect(noOriginMissingCsrf.status).toBe(403);
+    expect(await noOriginMissingCsrf.text()).toContain('Invalid CSRF token');
     const oversizedForm = await sessionJarValue.fetch(currentInteraction, {
       method: 'POST',
       headers: {
@@ -1145,7 +1152,7 @@ describe('OAuth registration and consent edge cases', () => {
           body: '{}',
         })
       ).status,
-    ).toBe(403);
+    ).toBe(200);
     expect(
       (
         await fetch(`${fixture.origin}/api/auth/logout`, {
