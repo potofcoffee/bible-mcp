@@ -29,6 +29,7 @@ services:
       DATA_GID: '999'
       ENTITLEMENTS_FILE: /config/entitlements.json
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       OAUTH_REQUIRED_SCOPE: ${OAUTH_REQUIRED_SCOPE:-bible:read}
       APP_SECRET: ${APP_SECRET:-}
       ARCHIVE_URL: ${ARCHIVE_URL:-}

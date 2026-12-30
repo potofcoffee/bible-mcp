@@ -120,6 +120,27 @@ describe('application configuration', () => {
     ).rejects.toThrow('Unable to read the configured versification mappings.');
   });
 
+  it('validates configured allowed browser origins at startup', async () => {
+    const directory = await temporaryDirectory();
+    for (const value of [
+      'not a url',
+      'http://chatgpt.com',
+      'https://chatgpt.com/path',
+      'https://user@chatgpt.com',
+    ]) {
+      await expect(
+        createBibleApplication({
+          environment: {
+            DATA_DIR: join(directory, 'invalid-origins'),
+            PUBLIC_BASE_URL: 'https://bible.example.test',
+            ALLOWED_ORIGINS: value,
+          },
+          reportError: () => undefined,
+        }),
+      ).rejects.toThrow('ALLOWED_ORIGINS must contain valid HTTPS origins.');
+    }
+  });
+
   it('rejects malformed or undersized persistent quota keys', async () => {
     const directory = await temporaryDirectory();
     await expect(

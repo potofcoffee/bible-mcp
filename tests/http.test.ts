@@ -180,6 +180,31 @@ describe('Bible HTTP resource server', () => {
     expect(accepted.headers.get('access-control-allow-origin')).toBe('https://bible.example.test');
   });
 
+  it('allows explicitly configured browser origins for metadata and MCP requests', async () => {
+    const app = server(options({ allowedOrigins: ['https://chatgpt.com'] }));
+    const origin = await listen(app);
+
+    const metadata = await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`, {
+      headers: { origin: 'https://chatgpt.com' },
+    });
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('access-control-allow-origin')).toBe('https://chatgpt.com');
+
+    const preflight = await fetch(`${origin}/mcp`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://chatgpt.com',
+        'access-control-request-method': 'POST',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://chatgpt.com');
+
+    const initialized = await initializeRequest(origin, 'valid-token', 'https://chatgpt.com');
+    expect(initialized.status).toBe(200);
+    expect(initialized.headers.get('access-control-allow-origin')).toBe('https://chatgpt.com');
+  });
+
   it('does not expose MCP when OAuth is unconfigured and returns unavailable on verifier outages', async () => {
     const unconfigured = server();
     const disabledOrigin = await listen(unconfigured);

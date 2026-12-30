@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseOAuthConfiguration } from './auth/oauth.js';
+import { isSecureOrLoopback, parseOAuthConfiguration } from './auth/oauth.js';
 import type { OAuthConfiguration } from './auth/oauth.js';
 import { createOAuthProvider, loadAuthSecret, verifyBibleAccessToken } from './auth/provider.js';
 import { createAuthRouteHandler } from './auth/routes.js';
@@ -33,6 +33,34 @@ function configuredOAuth(
   return { publicBaseUrl, requiredScope };
 }
 
+function allowedOrigins(value: string | undefined): readonly string[] {
+  if (value === undefined || value.trim().length === 0) return [];
+  const origins = new Set<string>();
+  for (const item of value.split(',')) {
+    const trimmed = item.trim();
+    if (trimmed.length === 0) continue;
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      throw new Error('ALLOWED_ORIGINS must contain valid HTTPS origins.');
+    }
+    if (
+      !isSecureOrLoopback(url) ||
+      url.username.length > 0 ||
+      url.password.length > 0 ||
+      url.pathname !== '/' ||
+      url.search.length > 0 ||
+      url.hash.length > 0 ||
+      trimmed.replace(/\/$/u, '') !== url.origin
+    ) {
+      throw new Error('ALLOWED_ORIGINS must contain valid HTTPS origins.');
+    }
+    origins.add(url.origin);
+  }
+  return [...origins];
+}
+
 function usageHmacKey(value: string | undefined): Uint8Array | undefined {
   if (value === undefined || value.length === 0) return undefined;
   if (!/^[A-Za-z0-9_-]+$/u.test(value))
@@ -55,6 +83,7 @@ export async function createBibleApplication(
   const sermonArchiveReader = createSermonArchiveReader(options.environment['ARCHIVE_URL']);
   const entitlements = await loadEntitlements(entitlementsFile);
   const versificationMappings = await loadVersificationMappings(mappingsFile);
+  const configuredAllowedOrigins = allowedOrigins(options.environment['ALLOWED_ORIGINS']);
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   const database = createBibleDatabase(join(dataDirectory, 'bible.sqlite'));
   initializeAuthSchema(database);
@@ -99,6 +128,9 @@ export async function createBibleApplication(
       repository,
       entitlements,
       versificationMappings,
+      ...(configuredAllowedOrigins.length === 0
+        ? {}
+        : { allowedOrigins: configuredAllowedOrigins }),
       ...(sermonArchiveReader === undefined ? {} : { sermonArchiveReader }),
       ...(usageTracker === undefined ? {} : { usageTracker }),
       ...(oauth === undefined ? {} : { oauth }),

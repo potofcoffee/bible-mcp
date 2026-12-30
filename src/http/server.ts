@@ -31,6 +31,7 @@ export interface BibleHttpServerOptions {
   readonly sermonArchiveReader?: SermonArchiveReader;
   readonly oauth?: BibleHttpOAuthOptions;
   readonly authHandler?: AuthRouteHandler;
+  readonly allowedOrigins?: readonly string[];
   readonly reportError?: (error: Error) => void;
   readonly sessionLimit?: number;
   readonly sessionIdleMs?: number;
@@ -59,20 +60,26 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
-function hasAllowedOrigin(request: IncomingMessage, publicOrigin: string): boolean {
-  const origin = request.headers.origin;
-  if (origin === undefined) return true;
+function allowedRequestOrigin(
+  request: IncomingMessage,
+  allowedOrigins: ReadonlySet<string>,
+): { readonly ok: true; readonly origin: string | undefined } | { readonly ok: false } {
+  const header = request.headers.origin;
+  if (header === undefined) return { ok: true, origin: undefined };
+  let origin: string;
   try {
-    return new URL(origin).origin === publicOrigin;
+    origin = new URL(header).origin;
   } catch {
-    return false;
+    return { ok: false };
   }
+  if (origin !== header || !allowedOrigins.has(origin)) return { ok: false };
+  return { ok: true, origin };
 }
 
-function corsHeaders(request: IncomingMessage, publicOrigin: string): Record<string, string> {
-  if (request.headers.origin === undefined) return {};
+function corsHeaders(origin: string | undefined): Record<string, string> {
+  if (origin === undefined) return {};
   return {
-    'access-control-allow-origin': publicOrigin,
+    'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     'access-control-allow-headers':
       'Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
@@ -176,6 +183,8 @@ function isInitializeRequest(value: unknown): boolean {
 export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
   const sessions = new Map<string, McpSession>();
   const entitlements = options.entitlements ?? [];
+  const allowedOrigins = new Set(options.allowedOrigins ?? []);
+  if (options.oauth !== undefined) allowedOrigins.add(options.oauth.config.publicBaseUrl);
   const reportError = options.reportError ?? (() => undefined);
   const sessionLimit = options.sessionLimit ?? MAX_SESSIONS;
   const sessionIdleMs = options.sessionIdleMs ?? SESSION_IDLE_MS;
@@ -213,7 +222,8 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
         response.end();
         return;
       }
-      if (!hasAllowedOrigin(request, oauth.config.publicBaseUrl)) {
+      const requestOrigin = allowedRequestOrigin(request, allowedOrigins);
+      if (!requestOrigin.ok) {
         sendJson(response, 403, { error: 'origin_not_allowed' });
         return;
       }
@@ -223,7 +233,7 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
           : getAuthorizationServerMetadata(oauth.config);
       sendJson(response, 200, metadata, {
         'cache-control': 'public, max-age=300',
-        ...corsHeaders(request, oauth.config.publicBaseUrl),
+        ...corsHeaders(requestOrigin.origin),
       });
       return;
     }
@@ -241,15 +251,16 @@ export function createBibleHttpServer(options: BibleHttpServerOptions): Server {
       sendJson(response, 503, { error: 'oauth_not_configured' });
       return;
     }
-    if (!hasAllowedOrigin(request, oauth.config.publicBaseUrl)) {
+    const requestOrigin = allowedRequestOrigin(request, allowedOrigins);
+    if (!requestOrigin.ok) {
       sendJson(response, 403, { error: 'origin_not_allowed' });
       return;
     }
-    for (const [name, value] of Object.entries(corsHeaders(request, oauth.config.publicBaseUrl))) {
+    for (const [name, value] of Object.entries(corsHeaders(requestOrigin.origin))) {
       response.setHeader(name, value);
     }
     if (request.method === 'OPTIONS') {
-      response.writeHead(204, corsHeaders(request, oauth.config.publicBaseUrl));
+      response.writeHead(204, corsHeaders(requestOrigin.origin));
       response.end();
       return;
     }
